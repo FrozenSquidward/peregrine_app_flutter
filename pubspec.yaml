@@ -1,0 +1,58 @@
+name: peregrine_app_flutter
+description: "Peregrine App Android - migrated from HarmonyOS ArkTS"
+publish_to: 'none'
+version: 1.0.1+1000001
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+  # 网络（WebSocket + HTTP）
+  web_socket_channel: ^3.0.3
+
+  # 安全存储（对应 HarmonyOS Asset Store）
+  flutter_secure_storage: ^9.2.4
+
+  # 加密（Ed25519 / MD5 / UUID，纯 Dart）
+  cryptography: ^2.7.0
+  crypto: ^3.0.6
+  uuid: ^4.5.1
+
+  # 本地存储（对应 HarmonyOS Preferences + RDB）
+  shared_preferences: ^2.3.5
+  sqflite: ^2.4.1
+
+  # 文件路径
+  path: ^1.9.1
+  path_provider: ^2.1.5
+
+  # 生物识别
+  local_auth: ^2.3.0
+
+  # SVG 图标渲染
+  flutter_svg: ^2.0.17
+
+  # 状态管理（对应 HarmonyOS AppStorage）
+  provider: ^6.1.2
+
+  # 事件总线（对应 HarmonyOS Emitter）
+  event_bus: ^2.0.1
+  image_picker: ^1.2.4
+  file_picker: ^10.3.10
+  open_filex: ^5.0.0
+  mobile_scanner: ^7.5.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/icons/
