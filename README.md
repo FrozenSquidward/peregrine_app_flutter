@@ -1,8 +1,33 @@
+<p align="center">
+  <img src="docs/icon/icon-banner.png" width="820" alt="Peregrine 应用横幅">
+</p>
+
 # Peregrine
 
 Peregrine 是一个独立开发的第三方移动客户端，用于通过局域网或自建的远程访问服务，连接你在电脑上运行的 DeepSeek Harness。项目由 HarmonyOS ArkTS 版本迁移为 Flutter 实现，当前主要面向 Android。
 
 > 本应用与 DeepSeek（杭州深度求索人工智能基础技术研究有限公司）及其关联方不存在隶属、合作或授权关系，也不代表其官方立场。本应用不提供 AI 生成能力，也不参与内容的生成、审核或发布。
+
+## 界面预览
+
+> 以下截图均为应用真实运行界面（深色主题，Android）。点击图片可查看原图。
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/TP/1.jpg" width="230" alt="Peregrine 首页空状态"><br>
+      <sub><b>首页 · 空状态</b><br>未连接设备时展示鲸鱼娘插画、「探索未至之境」提示与「添加设备」入口</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/TP/2.jpg" width="230" alt="Peregrine 会话抽屉"><br>
+      <sub><b>会话抽屉</b><br>顶部搜索对话名称，按工作区组织会话列表，底部显示设备连接状态</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/TP/3.jpg" width="230" alt="Peregrine 添加设备"><br>
+      <sub><b>添加设备</b><br>支持扫描二维码与手动输入地址，并给出 PC 端插件安装指引</sub>
+    </td>
+  </tr>
+</table>
 
 ## 功能特性
 
