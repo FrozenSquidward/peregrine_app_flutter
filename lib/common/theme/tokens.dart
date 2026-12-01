@@ -63,7 +63,7 @@ class Tokens {
   // === Radius ===
   static const double radiusCard = 16;
   static const double radiusButton = 12;
-  static const double radiusInput = 4;
+  static const double radiusInput = 20;
   static const double radiusTag = 6;
 
   // === Font Size ===

@@ -2,6 +2,7 @@
 // PIN / nonce 手动配对页面。
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../common/theme/tokens.dart';
 import '../common/util/format.dart';
@@ -22,6 +23,9 @@ class PairingPage extends StatefulWidget {
 }
 
 class _PairingPageState extends State<PairingPage> {
+  static const MethodChannel _deviceInfoChannel =
+      MethodChannel('peregrine/device_info');
+
   late final TextEditingController _endpointCtrl;
   late final TextEditingController _aliasCtrl;
   late final TextEditingController _deviceNameCtrl;
@@ -42,6 +46,25 @@ class _PairingPageState extends State<PairingPage> {
     }
     _aliasCtrl = TextEditingController();
     _pinCtrl = TextEditingController();
+    _prefillDeviceName();
+  }
+
+  /// 用系统型号作为默认名称，便于在 PC 端区分不同设备。
+  Future<void> _prefillDeviceName() async {
+    String name = '';
+    try {
+      name = (await _deviceInfoChannel.invokeMethod<String>('getDeviceName'))
+              ?.trim() ??
+          '';
+    } catch (_) {
+      // 非 Android 或调用失败时保留默认值。
+    }
+    if (!mounted || name.isEmpty) return;
+    if (_deviceNameCtrl.text.trim() != 'Flutter' &&
+        _deviceNameCtrl.text.trim().isNotEmpty) {
+      return;
+    }
+    setState(() => _deviceNameCtrl.text = name);
   }
 
   @override

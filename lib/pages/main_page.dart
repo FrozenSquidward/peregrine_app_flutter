@@ -43,6 +43,10 @@ class _MainPageState extends State<MainPage> {
   List<SessionMeta> _filteredSessions = [];
   _SessionFilter _sessionFilter = _SessionFilter.hideArchived;
   bool _loadingSessions = false;
+  /// 搜索时使用的全量会话（跨工作区），避免搜索受当前工作区限制。
+  List<SessionMeta> _allSessions = [];
+  bool _loadingAllSessions = false;
+  String _searchQuery = '';
 
   String _currentSessionId = '';
   String _currentSessionTitle = '';
@@ -51,6 +55,7 @@ class _MainPageState extends State<MainPage> {
   bool _addingWorkspace = false;
   bool _creatingWorkspace = false;
   final TextEditingController _newWorkspaceNameCtrl = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
   String _newWorkspacePath = '';
   bool _dirPickerOpen = false;
   String _dirPickerCurrent = '';
@@ -72,9 +77,33 @@ class _MainPageState extends State<MainPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _applySystemUiOverlay();
+  }
+
+  /// 底部系统导航栏跟随应用背景色，避免部分机型在页面底部留下白色条。
+  void _applySystemUiOverlay() {
+    SystemChrome.setSystemUIOverlayStyle(
+      SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness:
+            Tokens.isLight ? Brightness.dark : Brightness.light,
+        statusBarBrightness:
+            Tokens.isLight ? Brightness.light : Brightness.dark,
+        systemNavigationBarColor: Tokens.bgBase,
+        systemNavigationBarDividerColor: Tokens.bgBase,
+        systemNavigationBarIconBrightness:
+            Tokens.isLight ? Brightness.dark : Brightness.light,
+      ),
+    );
+  }
+
+  @override
   void dispose() {
     appState.removeListener(_onAppStateChanged);
     _newWorkspaceNameCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -200,23 +229,77 @@ class _MainPageState extends State<MainPage> {
     } finally {
       if (mounted) setState(() => _loadingSessions = false);
     }
+
+    // 搜索态下同步刷新全量会话，避免搜索结果中的标题/归档状态过期。
+    if (_searchQuery.isNotEmpty) _loadAllSessions();
   }
 
-  void _applyFilter() {
-    switch (_sessionFilter) {
-      case _SessionFilter.all:
-        _filteredSessions = List.of(_sessions);
-        break;
-      case _SessionFilter.archivedOnly:
-        _filteredSessions = _sessions.where((s) => s.archived).toList();
-        break;
-      case _SessionFilter.hideArchived:
-        _filteredSessions = _sessions.where((s) => !s.archived).toList();
-        break;
+  /// 搜索词变化：首次输入时拉取全部会话，之后在本地按名称过滤。
+  void _onSearchChanged(String value) {
+    final query = value.trim().toLowerCase();
+    final wasEmpty = _searchQuery.isEmpty;
+    _searchQuery = query;
+    if (query.isNotEmpty && wasEmpty) {
+      _loadAllSessions();
+    }
+    setState(_applyFilter);
+  }
+
+  /// 分页拉取全部工作区的会话，供名称搜索使用（服务端无会话搜索接口）。
+  Future<void> _loadAllSessions() async {
+    if (_loadingAllSessions) return;
+    _loadingAllSessions = true;
+    if (mounted) setState(() => _loadingSessions = true);
+    try {
+      final all = <SessionMeta>[];
+      String? cursor;
+      for (var page = 0; page < 20; page++) {
+        final params = SessionListParams()..limit = 100;
+        if (cursor != null && cursor.isNotEmpty) params.cursor = cursor;
+        final raw = await connectionService.request(Methods.sessionList, params);
+        final result = SessionListResult.fromJson(raw as Map<String, dynamic>);
+        all.addAll(result.sessions);
+        cursor = result.nextCursor;
+        if (cursor == null || cursor.isEmpty) break;
+      }
+      _allSessions = all;
+    } catch (e) {
+      Log.warn('MainPage', '全部会话加载失败: $e');
+    } finally {
+      _loadingAllSessions = false;
+      if (mounted) {
+        setState(() {
+          _loadingSessions = false;
+          _applyFilter();
+        });
+      }
     }
   }
 
+  void _applyFilter() {
+    final query = _searchQuery;
+    // 有搜索词时检索全部工作区的会话，不受当前工作区限制。
+    final source = query.isEmpty ? _sessions : _allSessions;
+    Iterable<SessionMeta> base;
+    switch (_sessionFilter) {
+      case _SessionFilter.all:
+        base = source;
+        break;
+      case _SessionFilter.archivedOnly:
+        base = source.where((s) => s.archived);
+        break;
+      case _SessionFilter.hideArchived:
+        base = source.where((s) => !s.archived);
+        break;
+    }
+    _filteredSessions = query.isEmpty
+        ? base.toList()
+        : base.where((s) => s.title.toLowerCase().contains(query)).toList();
+  }
+
   void selectWorkspace(Workspace item) {
+    _searchCtrl.clear();
+    _searchQuery = '';
     setState(() {
       _workspaceId = item.workspaceId;
       _workspaceName = item.name;
@@ -224,15 +307,22 @@ class _MainPageState extends State<MainPage> {
       _currentSessionTitle = '';
     });
     loadSessions();
-    _scaffoldKey.currentState?.closeDrawer();
   }
 
   void openSession(SessionMeta item) {
+    // 全局搜索中打开的会话可能属于其它工作区，需同步切换，保证文件树与新建会话上下文一致。
+    final switched =
+        item.workspaceId.isNotEmpty && item.workspaceId != _workspaceId;
     setState(() {
       _currentSessionId = item.sessionId;
       _currentSessionTitle = item.title.isEmpty ? '会话' : item.title;
+      if (switched) {
+        _workspaceId = item.workspaceId;
+        _workspaceName = _workspaceNameOf(item.workspaceId);
+      }
     });
     _scaffoldKey.currentState?.closeDrawer();
+    if (switched) loadSessions();
   }
 
   void createNewSession() {
@@ -246,6 +336,7 @@ class _MainPageState extends State<MainPage> {
 
   void newSessionInWorkspace(Workspace item) {
     selectWorkspace(item);
+    _scaffoldKey.currentState?.closeDrawer();
   }
 
   Future<void> togglePin(SessionMeta item) async {
@@ -352,6 +443,8 @@ class _MainPageState extends State<MainPage> {
       backgroundColor: Tokens.bgBase,
       drawerEnableOpenDragGesture: true,
       endDrawerEnableOpenDragGesture: true,
+      onDrawerChanged: _handleDrawerChanged,
+      onEndDrawerChanged: _handleDrawerChanged,
       drawer: _buildDrawer(state),
       endDrawer: _buildFileTreeDrawer(state),
       body: GestureDetector(
@@ -414,12 +507,24 @@ class _MainPageState extends State<MainPage> {
 
   void _openSidePanel({required bool toRight}) {
     _gestureConsumed = true;
-    FocusManager.instance.primaryFocus?.unfocus();
+    _dismissKeyboard();
     if (toRight) {
       _scaffoldKey.currentState?.openDrawer();
     } else {
       _scaffoldKey.currentState?.openEndDrawer();
     }
+  }
+
+  /// 抽屉打开时统一收起软键盘，避免边缘滑动打开抽屉后键盘仍停留在屏幕上。
+  void _handleDrawerChanged(bool opened) {
+    if (!opened) return;
+    _dismissKeyboard();
+    // 抽屉打开时可能恢复内部输入框的焦点，下一帧再收起一次。
+    WidgetsBinding.instance.addPostFrameCallback((_) => _dismissKeyboard());
+  }
+
+  void _dismissKeyboard() {
+    FocusManager.instance.primaryFocus?.unfocus();
   }
 
   // ---------------- Drawer ----------------
@@ -516,13 +621,15 @@ class _MainPageState extends State<MainPage> {
         borderRadius: BorderRadius.circular(Tokens.radiusButton),
       ),
       child: TextField(
-        enabled: false,
+        controller: _searchCtrl,
+        textInputAction: TextInputAction.search,
+        onChanged: _onSearchChanged,
         style: TextStyle(
           fontSize: Tokens.fontSizeBodyS,
           color: Tokens.textPrimary,
         ),
         decoration: InputDecoration(
-          hintText: '搜索对话内容',
+          hintText: '搜索对话名称',
           hintStyle: TextStyle(color: Tokens.textTertiary),
           border: InputBorder.none,
           contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1029,7 +1136,10 @@ class _MainPageState extends State<MainPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      _relativeTime(item.lastActivityAt),
+                      // 全局搜索结果显示所属工作区，便于区分跨工作区的同名会话。
+                      _searchQuery.isEmpty
+                          ? _relativeTime(item.lastActivityAt)
+                          : '${_workspaceNameOf(item.workspaceId)} · ${_relativeTime(item.lastActivityAt)}',
                       style: TextStyle(fontSize: Tokens.fontSizeCaption, color: Tokens.textTertiary),
                     ),
                   ],
@@ -1176,6 +1286,13 @@ class _MainPageState extends State<MainPage> {
 
   // ---------------- helpers ----------------
 
+  String _workspaceNameOf(String workspaceId) {
+    for (final w in _workspaces) {
+      if (w.workspaceId == workspaceId) return w.name;
+    }
+    return workspaceId == ungroupedWorkspaceId ? '未分组' : _workspaceName;
+  }
+
   String _relativeTime(int ts) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final diff = now - ts;
@@ -1188,6 +1305,9 @@ class _MainPageState extends State<MainPage> {
   }
 
   String _sessionEmptyText(AppState state) {
+    if (_searchQuery.isNotEmpty) {
+      return '未找到相关会话';
+    }
     if (_sessions.isNotEmpty) {
       return _sessionFilter == _SessionFilter.archivedOnly ? '暂无已归档会话' : '没有符合筛选的会话';
     }

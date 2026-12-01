@@ -71,7 +71,11 @@ class _AgreementPageState extends State<AgreementPage>
 
   Widget _buildHeader() {
     return Padding(
-      padding: const EdgeInsets.only(left: 8, right: 12),
+      padding: EdgeInsets.only(
+        top: MediaQuery.paddingOf(context).top + 4,
+        left: 8,
+        right: 12,
+      ),
       child: SizedBox(
         height: 56,
         child: Row(

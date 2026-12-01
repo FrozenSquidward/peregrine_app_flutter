@@ -81,7 +81,7 @@ class SessionChat extends StatefulWidget {
   State<SessionChat> createState() => _SessionChatState();
 }
 
-class _SessionChatState extends State<SessionChat> {
+class _SessionChatState extends State<SessionChat> with WidgetsBindingObserver {
   final ScrollController _scroller = ScrollController();
   final ChatReducer _reducer = ChatReducer();
   void Function()? _stopNotify;
@@ -97,6 +97,7 @@ class _SessionChatState extends State<SessionChat> {
   final TextEditingController _draftController = TextEditingController();
   bool _sending = false;
   bool _running = false;
+  String _runningSessionId = '';
   int _firstSeq = 0;
 
   final List<DraftAttachment> _attachments = [];
@@ -121,19 +122,57 @@ class _SessionChatState extends State<SessionChat> {
   final double _inputBarHeight = 180;
   bool _keyboardUp = false;
   String _pendingPermission = '';
+  bool _connInitialized = false;
+  String _lastConnState = '';
+  OverlayEntry? _toastEntry;
+  Timer? _toastTimer;
+  bool _toastShowing = true;
 
   // --- 生命周期 ---
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _open();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final connState = context.read<AppState>().connState;
+    if (!_connInitialized) {
+      _connInitialized = true;
+      _lastConnState = connState;
+      return;
+    }
+    if (connState != _lastConnState) {
+      final becameOnline = connState == ConnStates.online;
+      _lastConnState = connState;
+      if (becameOnline) {
+        // 启动时连接可能尚未就绪，联网后重新同步 PC 端当前模型与权限。
+        _loadModelState();
+        _loadPermissionState();
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // 回到前台时重新拉取，保持与 PC 端选择一致。
+      _loadModelState();
+      _loadPermissionState();
+    }
   }
 
   @override
   void didUpdateWidget(covariant SessionChat oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sessionId != widget.sessionId) {
+      // 新会话发送后首个 prompt 会回传 sessionId，此时仍在流式输出，
+      // 需要保留 running 状态，否则发送按钮会提前变回发送图标，无法终止回答。
+      final keepRunning = _running && oldWidget.sessionId.isEmpty;
       _detach();
       _items.clear();
       _loading = true;
@@ -146,7 +185,8 @@ class _SessionChatState extends State<SessionChat> {
       _uploadLabel = '';
       _sheetVisible = false;
       _pendingPermission = '';
-      _running = false;
+      _running = keepRunning;
+      _runningSessionId = keepRunning ? _runningSessionId : '';
       _historyReady = false;
       _pendingNodes.clear();
       _reducer.reset();
@@ -156,6 +196,10 @@ class _SessionChatState extends State<SessionChat> {
 
   @override
   void dispose() {
+    _toastTimer?.cancel();
+    _toastEntry?.remove();
+    _toastEntry = null;
+    WidgetsBinding.instance.removeObserver(this);
     _detach();
     _scroller.dispose();
     _draftController.dispose();
@@ -185,6 +229,9 @@ class _SessionChatState extends State<SessionChat> {
 
     return Scaffold(
       backgroundColor: Tokens.bgBase,
+      // 外层 MainPage 的 Scaffold 已经处理键盘避让，内层再处理会导致重复上移，
+      // 输入框上方的浮层（工作区选择）被推到可视区域之外而无法点击。
+      resizeToAvoidBottomInset: false,
       body: Stack(
         children: [
           Column(
@@ -235,7 +282,6 @@ class _SessionChatState extends State<SessionChat> {
                     behavior: HitTestBehavior.opaque,
                     child: Container(color: Colors.black54),
                   ),
-                  const Spacer(),
                   Align(
                     alignment: Alignment.bottomCenter,
                     child: _buildPickerSheet(),
@@ -742,23 +788,31 @@ class _SessionChatState extends State<SessionChat> {
         mainAxisSize: MainAxisSize.min,
         children: [
           // workspace picker row
-          Row(
-            children: [
-              GestureDetector(
-                onTap: () {
-                  _dismissKeyboard();
-                  _openWorkspacePicker();
-                },
-                child: Text(
-                  '${widget.workspaceName} ▾',
-                  style: TextStyle(
-                    fontSize: Tokens.fontSizeBodyS,
-                    color: Tokens.textSecondary,
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              _keyboardUp = true;
+              if (_addMenuVisible) setState(() => _addMenuVisible = false);
+              _inputFocus.requestFocus();
+            },
+            child: Row(
+              children: [
+                GestureDetector(
+                  onTap: () {
+                    _dismissKeyboard();
+                    _openWorkspacePicker();
+                  },
+                  child: Text(
+                    '${widget.workspaceName} ▾',
+                    style: TextStyle(
+                      fontSize: Tokens.fontSizeBodyS,
+                      color: Tokens.textSecondary,
+                    ),
                   ),
                 ),
-              ),
-              const Spacer(),
-            ],
+                const Spacer(),
+              ],
+            ),
           ),
           // attachments
           if (_attachments.isNotEmpty) _buildAttachmentStrip(),
@@ -962,8 +1016,10 @@ class _SessionChatState extends State<SessionChat> {
               _buildAddMenuItem('权限'),
               const SizedBox(width: 8),
               _buildAddMenuItem('模型'),
-              const SizedBox(width: 8),
-              _buildAddMenuItem('推理等级'),
+              if (_reasoningOptions.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                _buildAddMenuItem('推理等级'),
+              ],
             ],
           ),
         ],
@@ -1083,8 +1139,13 @@ class _SessionChatState extends State<SessionChat> {
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 420),
             child: ListView.builder(
+              padding: EdgeInsets.zero,
+              shrinkWrap: true,
               itemCount: _sheetItemCount(),
-              itemBuilder: (context, index) => _buildSheetItem(index),
+              itemBuilder: (context, index) => ColoredBox(
+                color: index.isOdd ? Tokens.bgInput : Colors.transparent,
+                child: _buildSheetItem(index),
+              ),
             ),
           ),
         ],
@@ -1105,6 +1166,7 @@ class _SessionChatState extends State<SessionChat> {
       final isSelected =
           _currentProvider == model.provider && _currentModel == model.modelId;
       return GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: () => _chooseModel(model),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1151,6 +1213,7 @@ class _SessionChatState extends State<SessionChat> {
       final option = _reasoningOptions[index];
       final isSelected = _currentEffort == option.id;
       return GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: () => _chooseReasoning(option),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1182,6 +1245,7 @@ class _SessionChatState extends State<SessionChat> {
       final option = _permissionOptions[index];
       final isSelected = _currentPermission == option.value;
       return GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: () => _choosePermission(option),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -1450,7 +1514,6 @@ class _SessionChatState extends State<SessionChat> {
         reasoningEffort: effort,
       );
       _applySelection(result.selected);
-      _toast('已切换为 ${model.name}');
     } catch (err) {
       _toastError(err);
     }
@@ -1548,6 +1611,7 @@ class _SessionChatState extends State<SessionChat> {
       _items.add(local);
       _sending = true;
       _running = true;
+      _runningSessionId = '';
     });
     _scrollToBottom();
 
@@ -1579,6 +1643,8 @@ class _SessionChatState extends State<SessionChat> {
         text,
         attachments: staged,
       );
+      _runningSessionId =
+          result.sessionId.isNotEmpty ? result.sessionId : sessionId;
       if (widget.sessionId.isEmpty) {
         widget.onSessionCreated(result.sessionId);
       }
@@ -1589,6 +1655,7 @@ class _SessionChatState extends State<SessionChat> {
         _uploadLabel = '';
         _sending = false;
         _running = false;
+        _runningSessionId = '';
         _items.removeWhere((item) => item.key == local.key);
       });
       if (_draftController.text.isEmpty) _draftController.text = text;
@@ -1604,9 +1671,18 @@ class _SessionChatState extends State<SessionChat> {
 
   Future<void> _stop() async {
     if (!_running) return;
+    final sessionId =
+        _runningSessionId.isNotEmpty ? _runningSessionId : widget.sessionId;
+    if (sessionId.isEmpty) {
+      _toast('会话创建中，请稍候');
+      return;
+    }
     try {
-      await SessionService.cancel(connectionService, widget.sessionId);
-      setState(() => _running = false);
+      await SessionService.cancel(connectionService, sessionId);
+      setState(() {
+        _running = false;
+        _runningSessionId = '';
+      });
     } catch (err) {
       _toastError(err);
     }
@@ -1681,10 +1757,11 @@ class _SessionChatState extends State<SessionChat> {
     final changed = _reducer.apply(_items, node);
     if (changed) {
       setState(() {});
-      if (node.type == 'assistant/message' || node.type == 'turn/end') {
-        setState(() => _running = false);
-      }
       _scrollToBottom();
+    }
+    if (node.type == 'assistant/message' || node.type == 'turn/end') {
+      _runningSessionId = '';
+      if (_running) setState(() => _running = false);
     }
   }
 
@@ -1842,8 +1919,11 @@ class _SessionChatState extends State<SessionChat> {
       _reasoningOptions
         ..clear()
         ..addAll(model != null ? model.reasoningEfforts : const []);
-      if (_currentEffort.isEmpty && model != null && model.defaultEffort != null) {
-        _currentEffort = model.defaultEffort!;
+      if (_reasoningOptions.isEmpty) {
+        // 当前模型不支持推理等级，忽略服务端可能残留的旧值。
+        _currentEffort = '';
+      } else if (!_reasoningOptions.any((option) => option.id == _currentEffort)) {
+        _currentEffort = model?.defaultEffort ?? '';
       }
       var label = model != null ? model.name : selection.model;
       if (_currentEffort.isNotEmpty) {
@@ -1906,12 +1986,80 @@ class _SessionChatState extends State<SessionChat> {
 
   void _toast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(seconds: 2),
+    _toastTimer?.cancel();
+    _toastEntry?.remove();
+    _toastEntry = null;
+    _toastShowing = true;
+    final overlay = Overlay.of(context, rootOverlay: true);
+    final entry = OverlayEntry(
+      builder: (ctx) => Positioned(
+        top: MediaQuery.paddingOf(ctx).top + 64,
+        left: 24,
+        right: 24,
+        child: IgnorePointer(
+          child: AnimatedOpacity(
+            opacity: _toastShowing ? 1 : 0,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            child: Material(
+              color: Colors.transparent,
+              child: Center(
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0, end: 1),
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  builder: (context, value, child) => Opacity(
+                    opacity: value,
+                    child: Transform.translate(
+                      offset: Offset(0, -8 * (1 - value)),
+                      child: child,
+                    ),
+                  ),
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Tokens.bgCard,
+                      borderRadius: BorderRadius.circular(22),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.18),
+                          blurRadius: 20,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      message,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: Tokens.fontSizeBodyS,
+                        color: Tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
+    _toastEntry = entry;
+    overlay.insert(entry);
+    _toastTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (_toastEntry != entry) return;
+      _toastShowing = false;
+      entry.markNeedsBuild();
+      _toastTimer = Timer(const Duration(milliseconds: 200), () {
+        if (_toastEntry != entry) return;
+        entry.remove();
+        _toastEntry = null;
+      });
+    });
   }
 
   void _toastError(dynamic err) {

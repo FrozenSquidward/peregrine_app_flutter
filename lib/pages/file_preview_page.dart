@@ -253,7 +253,11 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
 
   Widget _buildHeader() {
     return Padding(
-      padding: const EdgeInsets.only(left: 8, right: 16),
+      padding: EdgeInsets.only(
+        top: MediaQuery.paddingOf(context).top + 4,
+        left: 8,
+        right: 16,
+      ),
       child: SizedBox(
         height: 56,
         child: Row(
